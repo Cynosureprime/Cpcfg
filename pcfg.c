@@ -13,8 +13,17 @@
  *   pcfg -t <wordlist> <rules_dir>     Train on passwords
  *   pcfg -g <rules_dir>                Generate guesses
  *
- * $Revision: 1.22 $
+ * $Revision: 1.23 $
  * $Log: pcfg.c,v $
+ * Revision 1.23  2026/12/01 00:59:08  dlr
+ * Version 1.23: a default grammar is readable by pcfg_cracker, pcfg-go and hashcat; mask generation writes no repeats and no impossible strings; -D counts OMEN.
+ *
+ * Generation: the case and leet nodes saved the word they overwrite in one buffer per worker, which a deeper node overwrote, so the restore wrote the wrong bytes back and later masks produced strings no terminal could (buddies + pathetic gave p4th3tipathetic). Each node now keeps its own slice of a save stack. A leet mask that does not fit the word, and a case mask whose U falls on a character with no capital, now write nothing instead of the unchanged word. -b repeats: 72% of 10M -> 364 in the 8,017,234 lines the grammar holds. Found at 100k/1M unchanged, 4,481/4,895. -P applies the same leet rule.
+ *
+ * Compatibility: date (B) sections are opt-in under new -B; -x is still accepted and is now the default. B stopped pcfg_cracker (KeyError: 'B8'), hung pcfg-go 0.5 and was dropped by pcfg-go 0.6 and hashcat. config.ini version is 4.7 (pcfg_cracker refused 0.1.0) and contact names the Cpcfg repo; Years, Context, Emails and Websites lists are always written. A default grammar: pcfg_cracker's guesser 4,895 at 1M, hashcat 8.1 -a 4 all 144 structures and 4,905 in 30 s, pcfg-go 0.5.2 runs.
+ *
+ * -D: scores every missed password against the OMEN model (omen_password_level) and reports what OMEN writes and the total with OMEN (45.0% -> 95.0% on the test set). Training records cpcfg_dates, cpcfg_repeats and cpcfg_categories in config.ini, and -D parses with them, reporting a disagreeing flag; an older grammar with a Dates section diagnoses with dates on.
+ *
  * Revision 1.22  2026/12/01 00:26:01  dlr
  * Version 1.22: OMEN is generated, grammars are readable by pcfg_cracker, pcfg-go and hashcat -a 4, full Unicode case tables, walks no longer start inside words, -P samples walks and OMEN.
  *
@@ -121,7 +130,7 @@
  * release tag must equal this revision, the same rule mdxfind and procrule
  * follow via their $Header strings.
  */
-static char rcsid[] = "$Header: /Users/dlr/src/mdfind/RCS/pcfg.c,v 1.22 2026/12/01 00:26:01 dlr Exp dlr $";
+static char rcsid[] = "$Header: /Users/dlr/src/mdfind/RCS/pcfg.c,v 1.23 2026/12/01 00:59:08 dlr Exp dlr $";
 
 static const char *pcfg_version(void)
 {
@@ -553,8 +562,8 @@ static void usage(const char *prog) {
         "    -f <int>    Admission filter: min occurrence count (default 0=off)\n"
         "    -F          Filter junk lines (base64, hex hashes, JSON)\n"
         "    -R          Detect repeated strings (\"123123\", \"hahaha\") as R sections\n"
-        "    -x          Exchange format: no date (B) sections, so hashcat -a 4,\n"
-        "                pcfg_cracker and pcfg-go can use every structure\n"
+        "    -B          Date sections (B): Cpcfg-only, so hashcat -a 4,\n"
+        "                pcfg_cracker and pcfg-go cannot use the grammar\n"
         "    -E <dir>    Semantic categories: dir/{X}*.txt wordlists, X = type letter\n"
         "                (reserved: A D O Y X K E W C M L B R; _*.txt = fallback corpus)\n"
         "    -s <float>  Smoothing: corpus mass fraction for unobserved words (needs -E)\n"
@@ -630,7 +639,7 @@ int main(int argc, char **argv) {
     char *merge_dirs[2] = {NULL, NULL};
     int n_merge = 0;
 
-    while ((opt = getopt(argc, argv, "t:g:r:GiASPDwRxE:f:o:Fs:c:n:a:C:M:bdke:T:hV")) != -1) {
+    while ((opt = getopt(argc, argv, "t:g:r:GiASPDwRxBE:f:o:Fs:c:n:a:C:M:bdke:T:hV")) != -1) {
         switch (opt) {
         case 't':
             infile = optarg;
@@ -657,7 +666,11 @@ int main(int argc, char **argv) {
             opt_repeats = 1;
             break;
         case 'x':
+            /* 1.22's exchange format, the default since 1.23 */
             DetectDates = 0;
+            break;
+        case 'B':
+            DetectDates = 1;
             break;
         case 'E':
             semdir = optarg;
@@ -845,13 +858,59 @@ int main(int argc, char **argv) {
             fprintf(stderr, "pcfg: -s is a training option\n");
             return 1;
         }
+        /* The grammar records the parse options it was trained with
+         * (1.23 and later); a diagnosis parsed differently is wrong without
+         * saying so, so the recorded ones win and a conflict is reported. */
+        DetectRepeats = opt_repeats;
+        {
+            char cpath[PCFG_MAXPATH], line[PCFG_MAXPATH + 64];
+            snprintf(cpath, sizeof(cpath), "%s/config.ini", grammardir);
+            FILE *cf = fopen(cpath, "r");
+            static char recdir[PCFG_MAXPATH];
+            int recorded = 0;
+            while (cf && fgets(line, sizeof(line), cf)) {
+                int v;
+                if (sscanf(line, "cpcfg_dates = %d", &v) == 1) {
+                    recorded = 1;
+                    if (v != DetectDates)
+                        fprintf(stderr, "pcfg: grammar was trained %s -B; "
+                                "diagnosing as trained\n", v ? "with" : "without");
+                    DetectDates = v;
+                } else if (sscanf(line, "cpcfg_repeats = %d", &v) == 1) {
+                    if (v != DetectRepeats)
+                        fprintf(stderr, "pcfg: grammar was trained %s -R; "
+                                "diagnosing as trained\n", v ? "with" : "without");
+                    DetectRepeats = v;
+                } else if (strncmp(line, "cpcfg_categories = ", 19) == 0) {
+                    snprintf(recdir, sizeof(recdir), "%s", line + 19);
+                    recdir[strcspn(recdir, "\r\n")] = '\0';
+                }
+            }
+            if (cf) fclose(cf);
+            /* Before 1.23 nothing was recorded and dates were on by
+             * default; a grammar with a Dates section was trained so. */
+            if (!recorded) {
+                snprintf(cpath, sizeof(cpath), "%s/config.ini", grammardir);
+                cf = fopen(cpath, "r");
+                while (cf && fgets(line, sizeof(line), cf))
+                    if (strncmp(line, "directory = Dates", 17) == 0) DetectDates = 1;
+                if (cf) fclose(cf);
+            }
+            if (recorded && recdir[0] && !semdir) {
+                fprintf(stderr, "pcfg: grammar was trained with -E \"%s\"; "
+                        "using it\n", recdir);
+                semdir = recdir;
+            } else if (recorded && semdir && strcmp(semdir, recdir) != 0) {
+                fprintf(stderr, "pcfg: warning: grammar was trained with -E \"%s\", "
+                        "not \"%s\"\n", recdir[0] ? recdir : "(none)", semdir);
+            }
+        }
         if (semdir) {
             int nc = sem_load(semdir);
             if (nc < 0) return 1;
             fprintf(stderr, "pcfg: semantic tagging: %d categories from \"%s\"\n",
                     nc, semdir);
         }
-        DetectRepeats = opt_repeats;
         return pcfg_diagnose(grammardir, infile, tctx.weighted, gctx.skip_case,
                              diff_out);
     }

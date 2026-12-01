@@ -300,16 +300,28 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
 
                 int mlen = strlen(lmask);
                 int aend = last_alpha_start + last_alpha_len;
+                /* The mask applies only if every marked position holds the
+                 * letter it folds from; otherwise this draw is discarded,
+                 * as -G skips it, rather than writing the plain word. */
                 int ai = last_alpha_start, mi = 0;
-                while (ai < aend && mi < mlen) {
+                while (ai < aend && mi < mlen && ok) {
                     uint32_t cp;
                     int n = utf8_decode(pw + ai, aend - ai, &cp);
                     if (n == 0) break;
                     unsigned char lm = (unsigned char)lmask[mi];
-                    /* substitute only where the base letter matches */
-                    if (lm != '.' && n == 1 &&
-                        (uint32_t)leet_fold[lm] == utf8_to_lower(cp))
-                        pw[ai] = (char)lm;
+                    if (lm != '.' && (n != 1 ||
+                        (uint32_t)leet_fold[lm] != utf8_to_lower(cp)))
+                        ok = 0;
+                    ai += n;
+                    mi++;
+                }
+                if (!ok) break;
+                ai = last_alpha_start; mi = 0;
+                while (ai < aend && mi < mlen) {
+                    uint32_t cp;
+                    int n = utf8_decode(pw + ai, aend - ai, &cp);
+                    if (n == 0) break;
+                    if (lmask[mi] != '.') pw[ai] = lmask[mi];
                     ai += n;
                     mi++;
                 }

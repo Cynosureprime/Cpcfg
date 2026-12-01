@@ -30,7 +30,7 @@ Pvoid_t SemMap;                    /* folded word → category letter (0 = fallb
 unsigned char SemLetters[256];
 int SemHaveFallback;
 int DetectRepeats;
-int DetectDates = 1;
+int DetectDates = 0;     /* -B: dates as B sections, off by default */
 
 /* Type letters already used by the grammar; category files may not take them */
 static const char *sem_reserved = "ADOYXKEWCMLBR";
@@ -612,9 +612,10 @@ int pcfg_parse(char *pw, int pwlen, Section *sects, int maxsects,
         }
     }
 
-    /* Phase 1d-2: Date-shaped digit runs (6 or 8 digits).  Off under -x:
-     * B is Cpcfg's own type, and hashcat -a 4, pcfg_cracker and pcfg-go
-     * drop every structure that uses it. */
+    /* Phase 1d-2: Date-shaped digit runs (6 or 8 digits).  Only under -B:
+     * B is Cpcfg's own type, which pcfg_cracker stops on, pcfg-go 0.5 hangs
+     * on, and pcfg-go 0.6 and hashcat -a 4 drop, so a default grammar trains
+     * dates as D runs, as pcfg_cracker does. */
     for (int j = 0; j < pwlen && DetectDates; ) {
         if (tag[j] != TAG_NONE || pw[j] < '0' || pw[j] > '9') { j++; continue; }
         int rs = j;

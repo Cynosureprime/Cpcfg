@@ -340,10 +340,13 @@ static int write_config(const char *outdir, TrainCtx *ctx, const SavedLens *sl) 
     if (slash) basename = slash + 1;
 
     fprintf(fp, "[TRAINING_PROGRAM_DETAILS]\n");
-    fprintf(fp, "contact = https://github.com/cyclone-github/\n");
-    fprintf(fp, "author = pcfg-c\n");
+    /* pcfg_cracker refuses a ruleset whose major version is below its own
+     * (4), comparing the first dotted field as a string, so "0.1.0 (C)"
+     * stopped its guesser outright.  The format is pcfg_cracker 4.7's. */
+    fprintf(fp, "contact = https://github.com/Cynosureprime/Cpcfg\n");
+    fprintf(fp, "author = Cpcfg\n");
     fprintf(fp, "program = PCFG Trainer\n");
-    fprintf(fp, "version = 0.1.0 (C)\n");
+    fprintf(fp, "version = 4.7\n");
     fprintf(fp, "\n");
 
     fprintf(fp, "[TRAINING_DATASET_DETAILS]\n");
@@ -353,6 +356,10 @@ static int write_config(const char *outdir, TrainCtx *ctx, const SavedLens *sl) 
     fprintf(fp, "uuid = %s\n", uuid);
     fprintf(fp, "number_of_passwords_in_set = %" PRId64 "\n", ctx->total_passwords);
     fprintf(fp, "number_of_encoding_errors = %" PRId64 "\n", ctx->encoding_errors);
+    /* The parse options -D has to repeat; it reads them from here. */
+    fprintf(fp, "cpcfg_dates = %d\n", DetectDates);
+    fprintf(fp, "cpcfg_repeats = %d\n", DetectRepeats);
+    fprintf(fp, "cpcfg_categories = %s\n", ctx->semdir ? ctx->semdir : "");
     fprintf(fp, "\n");
 
     /* START section - base structure */
@@ -841,6 +848,25 @@ int pcfg_save(const char *outdir, TrainCtx *ctx) {
         snprintf(subdir, sizeof(subdir), "%s/Websites", outdir);
         save_flat_counter(subdir, "website_hosts.txt", ctx->cnt_web_host);
         save_flat_counter(subdir, "website_prefixes.txt", ctx->cnt_web_pfx);
+    }
+
+    /* pcfg_cracker opens these lists whether or not a structure uses them,
+     * and stops at the first one missing ("Error opening file
+     * .../Context/1.txt").  An empty file is an empty list to every reader. */
+    {
+        static const char *always[][2] = {
+            { "Years", "1.txt" }, { "Context", "1.txt" },
+            { "Emails", "email_providers.txt" },
+            { "Websites", "website_hosts.txt" }, { "Websites", "website_prefixes.txt" },
+        };
+        for (size_t i = 0; i < sizeof(always) / sizeof(always[0]); i++) {
+            char path[PCFG_MAXPATH];
+            snprintf(subdir, sizeof(subdir), "%s/%s", outdir, always[i][0]);
+            ensure_dir(subdir);
+            snprintf(path, sizeof(path), "%s/%s", subdir, always[i][1]);
+            FILE *ef = fopen(path, "a");
+            if (ef) fclose(ef);
+        }
     }
 
     /* Create empty placeholder dirs (matching Go) */

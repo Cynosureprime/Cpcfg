@@ -26,6 +26,12 @@
 /* ---- Config ---- */
 #define PT_RING_SIZE    1024
 #define OUTBUF_SIZE     (1024 * 1024)
+/* The case and leet nodes each save the word they overwrite for as long as
+ * their subtree runs.  One shared buffer let a deeper node -- the next word's
+ * leet or case mask -- overwrite the save, so the "restore" wrote the wrong
+ * bytes back: buddies came back as the first 7 bytes of "pathetic", and every
+ * later mask in the loop wrote a string no terminal could produce. */
+#define SAVE_SIZE       (2 * PCFG_MAXLINE)
 
 /* ---- Shared state ---- */
 static GenCtx       *Gen;
@@ -48,7 +54,9 @@ typedef struct {
     char *outbuf;       /* OUTBUF_SIZE bytes for accumulated output */
     int   outpos;
     char *guessbuf;     /* PCFG_MAXLINE bytes for building guesses */
-    char *saved;        /* PCFG_MAXLINE bytes for case mask save/restore */
+    char *saved;        /* SAVE_SIZE bytes: a stack of the words the case and
+                           leet nodes overwrite, one slice per nesting level */
+    int   savetop;
     int64_t count;
 } Worker;
 
@@ -105,6 +113,22 @@ static int omen_emit(const char *guess, int len, void *arg) {
     return gen_done;
 }
 
+static int case_mask_fits(const char *alpha, int len, const char *mask) {
+    int ai = 0, mi = 0;
+    while (ai < len && mask[mi]) {
+        uint32_t cp;
+        int n = utf8_decode(alpha + ai, len - ai, &cp);
+        if (n == 0) break;
+        if (mask[mi] == 'U') {
+            uint32_t up = utf8_to_upper(cp);
+            if (up == cp || (n == 1 && up >= 0x100)) return 0;
+        }
+        ai += n;
+        mi++;
+    }
+    return 1;
+}
+
 /* ---- Recursive guess expansion ---- */
 static void expand_item(GenCtx *ctx, PTNode *nodes, int nnodes,
                         int node_idx, char *buf, int bufpos, Worker *w) {
@@ -143,16 +167,24 @@ static void expand_item(GenCtx *ctx, PTNode *nodes, int nnodes,
                 cps++;
             }
             int alpha_bytelen = bufpos - alpha_start;
-            memcpy(w->saved, buf + alpha_start, alpha_bytelen);
-            int newlen = apply_case_mask(w->saved, alpha_bytelen, mask, buf + alpha_start);
+            /* A mask whose U falls on a character with no capital -- a
+             * leet digit, an uncased letter -- writes the same string as the
+             * mask with L there, so it is skipped rather than repeated. */
+            if (!case_mask_fits(buf + alpha_start, alpha_bytelen, mask))
+                continue;
+            if (w->savetop + alpha_bytelen > SAVE_SIZE) continue;
+            char *saved = w->saved + w->savetop;
+            w->savetop += alpha_bytelen;
+            memcpy(saved, buf + alpha_start, alpha_bytelen);
+            int newlen = apply_case_mask(saved, alpha_bytelen, mask, buf + alpha_start);
             expand_item(ctx, nodes, nnodes, node_idx + 1, buf, alpha_start + newlen, w);
-            memcpy(buf + alpha_start, w->saved, alpha_bytelen);
+            memcpy(buf + alpha_start, saved, alpha_bytelen);
+            w->savetop -= alpha_bytelen;
         }
     } else if (type_char == ST_LEET) {
         /* Leet mask: one symbol per alpha codepoint, '.' = keep the letter,
-         * any other symbol = that literal leet char.  A substitution only
-         * lands where the base letter matches the fold target, so masks
-         * trained on one word degrade gracefully on others. */
+         * any other symbol = that literal leet char.  The mask applies only
+         * when every marked position holds the letter it folds from. */
         for (int v = 0; v < ge->nvalues && !gen_done; v++) {
             char *lmask = ge->values[v];
             int mlen = strlen(lmask);
@@ -165,22 +197,35 @@ static void expand_item(GenCtx *ctx, PTNode *nodes, int nnodes,
                 cps++;
             }
             int alpha_bytelen = bufpos - alpha_start;
-            memcpy(w->saved, buf + alpha_start, alpha_bytelen);
-            int ai = 0, mi = 0;
+            if (w->savetop + alpha_bytelen > SAVE_SIZE) continue;
+            char *saved = w->saved + w->savetop;
+            w->savetop += alpha_bytelen;
+            memcpy(saved, buf + alpha_start, alpha_bytelen);
+            int ai = 0, mi = 0, fits = 1;
             while (ai < alpha_bytelen && mi < mlen) {
                 uint32_t cp;
-                int n = utf8_decode(w->saved + ai, alpha_bytelen - ai, &cp);
+                int n = utf8_decode(saved + ai, alpha_bytelen - ai, &cp);
                 if (n == 0) break;
                 unsigned char lm = (unsigned char)lmask[mi];
-                if (lm != '.' && n == 1 &&
-                    (uint32_t)leet_fold[lm] == utf8_to_lower(cp)) {
+                if (lm != '.') {
+                    if (n != 1 || (uint32_t)leet_fold[lm] != utf8_to_lower(cp)) {
+                        fits = 0;
+                        break;
+                    }
                     buf[alpha_start + ai] = (char)lm;
                 }
                 ai += n;
                 mi++;
             }
-            expand_item(ctx, nodes, nnodes, node_idx + 1, buf, bufpos, w);
-            memcpy(buf + alpha_start, w->saved, alpha_bytelen);
+            /* A mask that does not fit this word writes nothing.  Applying
+             * the fitting positions and leaving the rest wrote the plain word
+             * once per mask that missed it: 72% of a -b stream was repeats.
+             * The all-'.' mask fits every word, so the word itself is still
+             * written, once. */
+            if (fits)
+                expand_item(ctx, nodes, nnodes, node_idx + 1, buf, bufpos, w);
+            memcpy(buf + alpha_start, saved, alpha_bytelen);
+            w->savetop -= alpha_bytelen;
         }
     } else if (type_char == ST_MARKOV) {
         /* An M node at level L is every OMEN guess of level exactly L.  M is
@@ -388,7 +433,8 @@ int pcfg_generate(const char *grammardir, GenCtx *ctx) {
     w.outbuf = malloc(OUTBUF_SIZE);
     w.outpos = 0;
     w.guessbuf = malloc(PCFG_MAXLINE);
-    w.saved = malloc(PCFG_MAXLINE);
+    w.saved = malloc(SAVE_SIZE);
+    w.savetop = 0;
     w.count = 0;
 
     int64_t pt_count = 0;

@@ -1,6 +1,9 @@
 .\" pcfg(1) -- man-macro reference page
-.\" $Revision: 1.7 $
+.\" $Revision: 1.8 $
 .\" $Log: pcfg.1,v $
+.\" Revision 1.8  2026/12/01 00:59:17  dlr
+.\" Document pcfg 1.23: dates opt-in under -B (-x accepted, now the default), why no other reader takes B; -D reports OMEN and reads recorded training flags; config.ini version 4.7 and always-written lists; HISTORY: leet/case mask repeats and the shared save buffer.
+.\"
 .\" Revision 1.7  2026/12/01 00:29:05  dlr
 .\" HISTORY: drop the note on where the 1.22 defects were found; keep how.
 .\"
@@ -41,7 +44,7 @@
 .\" Revision 1.1  2026/08/29 17:16:18  dlr
 .\" Initial revision: pcfg(1) man page. All 20 getopt options verified against the switch in pcfg.c. Documents the five modes, the training and generation option sets, and an OVERLOADED OPTIONS section for -n and -a, which mean different things per mode. Records that -a always requires an argument in both modes because it is declared a: even though the built-in help shows it as a bare flag for generation, so the documented generation form fails; supply an ignored value. Records -r as an undocumented alias for -g, and -h and -V as absent from the help. BUILDING notes that pcfg is the first Makefile target so a bare make builds it despite there being no all target.
 .\"
-.TH PCFG 1 "2026-11-30" "pcfg 1.22" "Password Recovery"
+.TH PCFG 1 "2026-11-30" "pcfg 1.23" "Password Recovery"
 .SH NAME
 pcfg \- probabilistic context-free grammar password generator
 .SH SYNOPSIS
@@ -199,12 +202,27 @@ sum, and the largest is the one worth acting on.
 .B \-D
 reads
 .B $HEX[]
-input.  It must be given the same
-.BR \-E ,
+input.  A grammar trained by 1.23 or later records its
+.BR \-B ,
 .B \-R
 and
-.B \-x
-flags the grammar was trained with, because the grammar does not record them.
+.B \-E
+settings in
+.BR config.ini ,
+and
+.B \-D
+parses with those, reporting any flag given that disagrees.  For an older
+grammar, give the flags it was trained with.
+.IP
+The blocker analysis is for the grammar alone.  When the grammar has an OMEN
+share,
+.B \-D
+also scores every missed password against the OMEN model and reports how many
+OMEN writes, at which levels, and the total reachable with OMEN.  On a
+20,000-password grammar and 5,000 others: 45.0% reachable by the grammar,
+95.0% with OMEN, which is close to what
+.B \-G
+finds.  A password OMEN writes is still listed under its grammar blocker.
 .TP
 .BI \-M " grammardir"
 .B Merge.
@@ -275,19 +293,25 @@ Detect repeated strings.  A run that is a shorter string repeated \(em
 .B R
 rather than split into its character classes.  Off by default.
 .TP
-.B \-x
-Exchange format.  Do not type 6- and 8-digit dates as
+.B \-B
+Date sections.  Type 6- and 8-digit runs that parse as dates as
 .B B
-sections; they train as digit runs, as in pcfg_cracker.
+sections, a terminal list of their own, rather than as digit runs.  Off by
+default.
 .B B
-is pcfg's own type, and hashcat
-.BR "\-a 4" ,
-pcfg_cracker and pcfg-go drop every structure that uses it.  On a test
-grammar that was 29.7% of the base-structure probability, two structures out
-of 148.  Use
-.B \-x
-for a grammar that another tool will read.  pcfg's own results are unchanged
-by it on that grammar: 4,895 targets in the first million either way.
+is pcfg's own type, and no other reader takes it: pcfg_cracker stops with
+.BR "KeyError: 'B8'" ,
+pcfg-go 0.5 hangs without writing a guess, and pcfg-go 0.6 and hashcat
+.B \-a 4
+drop every structure that uses it \(em on a test grammar, 29.7% of the
+base-structure probability.  So a default grammar trains dates as digit
+runs, as pcfg_cracker does, and every reader uses all of it.  pcfg's own
+results were the same either way on that grammar: 4,895 targets in the first
+million.
+.B \-B
+was the default in 1.20 to 1.22; 1.22's
+.BR \-x ,
+which turned it off, is still accepted and now changes nothing.
 .B \-R
 and
 .B \-E
@@ -439,6 +463,15 @@ and
 .B \-D
 fall back to proportions.
 .PP
+.B config.ini
+gives the ruleset version as 4.7, pcfg_cracker's format; pcfg_cracker refuses a
+ruleset whose major version is below its own.  It also records pcfg's parse
+options for
+.BR \-D .
+The Years, Context, Emails and Websites lists are always written, empty if
+need be, because pcfg_cracker opens them whether or not a structure uses
+them.
+.PP
 Types pcfg_cracker does not have \(em
 .B B
 dates,
@@ -447,7 +480,7 @@ repeats and the
 .B \-E
 category letters \(em are skipped by the other readers along with every
 structure that uses them.  See
-.BR \-x .
+.BR \-B .
 .SH OMEN
 OMEN is the Markov model behind the
 .B M
@@ -724,7 +757,7 @@ Train a grammar for hashcat's PCFG attack, and use it there:
 .PP
 .RS
 .nf
-pcfg \-x \-t leak.txt \-g grammar
+pcfg \-t leak.txt \-g grammar
 hashcat \-m 0 \-a 4 hashes.txt grammar
 .fi
 .RE
@@ -759,6 +792,21 @@ The five corrections in 1.22 \(em OMEN generation, the case tables, decimal
 probabilities, walks inside words and sampling of walks and OMEN \(em were
 found by comparing pcfg with pcfg_cracker and hashcat 8.1 on the same
 training data.
+.PP
+1.23 corrected generation of leet and case masks.  A leet mask that did not
+fit a word wrote the word unchanged, once per mask that missed, and a case
+mask whose capital fell on a leet digit wrote the same string as the mask
+without it: 72% of a
+.B \-b
+stream was repeats.  A mask now writes nothing unless every position it marks
+can change.  Worse, the word a leet or case node overwrites was saved in one
+buffer for the whole tree, so the next word's masks overwrote it and the
+restore wrote the wrong bytes back: strings such as
+.B p4th3tipathetic
+that no terminal could produce, in every release before 1.23.  Each node now
+keeps its own copy.  Repeats in the first 8 million
+.B \-b
+candidates fell to 364.
 .SH "SEE ALSO"
 .BR mdxfind (1),
 .BR procrule (1),

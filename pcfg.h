@@ -223,7 +223,7 @@ extern Pvoid_t SemMap;                /* JudySL: folded word → category letter
 extern unsigned char SemLetters[256]; /* loaded category letters */
 extern int SemHaveFallback;           /* a _*.txt corpus was loaded */
 extern int DetectRepeats;             /* -R: repeated-string detector */
-extern int DetectDates;               /* 0 under -x: dates train as D runs */
+extern int DetectDates;               /* -B: dates as B sections (default off) */
 int  sem_load(const char *dir);       /* load categories; returns count, -1 on error */
 /* One fold for both sides of the semantic map: leet chars to their base
  * letter, everything else lowercased, each in its arrival byte width. */
@@ -382,6 +382,7 @@ int64_t omen_enumerate(OmenModel *m, int level, omen_emit_fn fn, void *arg);
 int     omen_walk(OmenModel *m, int nchars, double temp, int max_level,
                   char *out, int outmax, uint64_t *rng);
 int     omen_sample(OmenModel *m, double temp, char *out, int outmax, uint64_t *rng);
+int     omen_password_level(OmenModel *m, const char *pw, int pwlen);
 
 /* Context-sensitive patterns */
 extern const char *context_patterns[];

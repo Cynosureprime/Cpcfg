@@ -917,3 +917,35 @@ int omen_sample(OmenModel *m, double temp, char *out, int outmax, uint64_t *rng)
     }
     return 0;
 }
+
+/* OMEN level of one password under a loaded model: LN + IP + every
+ * transition, as pcfg_cracker's find_omen_level scores it.  -1 when the
+ * model cannot write it (a length outside ngram..21, a context or transition
+ * it never saw).  Used by -D to count what the M structure reaches. */
+int omen_password_level(OmenModel *m, const char *pw, int pwlen) {
+    if (!m) return -1;
+    int off[OMEN_MAX_LEN + 1], len[OMEN_MAX_LEN + 1], L = 0;
+    for (int i = 0; i < pwlen; ) {
+        if (L >= OMEN_MAX_LEN) return -1;
+        int l = ch_len(pw + i, pwlen - i, m->bytechars);
+        off[L] = i; len[L] = l; L++;
+        i += l;
+    }
+    int k = m->ngram - 1;
+    if (L < m->ngram || m->ln_level[L] > OMEN_MAX_LEVEL) return -1;
+    int c = m_ctx(m, pw, off[k - 1] + len[k - 1], 0);
+    if (c < 0 || m->ctx[c].ip_level > OMEN_MAX_LEVEL) return -1;
+    int level = m->ln_level[L] + m->ctx[c].ip_level;
+    for (int i = k; i < L; i++) {
+        MCtx *t = &m->ctx[c];
+        int j;
+        for (j = 0; j < t->nn; j++)
+            if (t->next[j].chlen == len[i] &&
+                memcmp(t->next[j].ch, pw + off[i], len[i]) == 0) break;
+        if (j == t->nn) return -1;
+        level += t->next[j].level;
+        c = t->next[j].nctx;
+        if (c < 0 && i + 1 < L) return -1;
+    }
+    return level;
+}

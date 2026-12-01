@@ -315,6 +315,27 @@ int pcfg_diagnose(const char *gramdir, const char *infile,
         }
     }
 
+    /* OMEN: the levels the grammar's M structure generates, and the model
+     * to score a missed password against.  A password the grammar cannot
+     * build but OMEN can is reachable through M. */
+    OmenModel *om = NULL;
+    char omen_level_ok[64] = {0};
+    double m_prob = base_prob("M");
+    {
+        char path[PCFG_MAXPATH], line[256];
+        snprintf(path, sizeof(path), "%s/Omen/pcfg_omen_prob.txt", gramdir);
+        FILE *fp = (m_prob > 0.0) ? fopen(path, "r") : NULL;
+        if (fp) {
+            while (fgets(line, sizeof(line), fp)) {
+                int lv = atoi(line);
+                if (lv >= 0 && lv < 64 && strchr(line, '\t')) omen_level_ok[lv] = 1;
+            }
+            fclose(fp);
+            om = omen_model_load(gramdir);
+        }
+    }
+    int64_t omen_reach = 0, omen_level_hist[64] = {0};
+
     WorkSpace *ws = ws_alloc();
     char *linebuf = malloc(PCFG_MAXLINE);
     if (!ws || !linebuf) { fprintf(stderr, "pcfg: OOM\n"); return 1; }
@@ -449,6 +470,11 @@ int pcfg_diagnose(const char *gramdir, const char *infile,
                 prob_hist[b] += weight;
             }
         } else {
+            int lv = om ? omen_password_level(om, pw, pwlen) : -1;
+            if (lv >= 0 && lv < 64 && omen_level_ok[lv]) {
+                omen_reach += weight;
+                omen_level_hist[lv] += weight;
+            }
             subset_count[missmask] += weight;
             for (int c = 0; c < NCAT; c++) {
                 if (missmask & (1u << c)) {
@@ -471,6 +497,26 @@ int pcfg_diagnose(const char *gramdir, const char *infile,
            missed, parsed > 0 ? 100.0 * missed / parsed : 0.0);
     printf("  unsupported (email/website — never generated): %" PRId64 " (%.1f%%)\n",
            unsupported, parsed > 0 ? 100.0 * unsupported / parsed : 0.0);
+    if (om) {
+        printf("  of the missed, OMEN writes: %" PRId64 " (%.1f%%) — the M structure, "
+               "%.1f%% of A's base-structure probability\n",
+               omen_reach, parsed > 0 ? 100.0 * omen_reach / parsed : 0.0,
+               100.0 * m_prob);
+        printf("  reachable with OMEN: %" PRId64 " (%.1f%%)\n", reachable + omen_reach,
+               parsed > 0 ? 100.0 * (reachable + omen_reach) / parsed : 0.0);
+        printf("  OMEN level of those:");
+        for (int lv = 0; lv < 64; lv++)
+            if (omen_level_hist[lv] > 0)
+                printf(" %d:%" PRId64, lv, omen_level_hist[lv]);
+        printf("\n");
+        printf("  The blocker analysis below is for the grammar alone; a password "
+               "OMEN writes is still listed under its grammar blocker.\n");
+    } else if (m_prob > 0.0) {
+        printf("  A has an OMEN share (%.1f%%) but no usable Omen data, so OMEN "
+               "is not counted; retrain A with pcfg 1.22 or later.\n", 100.0 * m_prob);
+    } else {
+        printf("  A has no OMEN share: the grammar is the whole of what -G writes.\n");
+    }
 
     if (missed > 0) {
         printf("\nWhy passwords are missed (primary blocker, exclusive)\n");

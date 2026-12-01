@@ -34,7 +34,7 @@ Cpcfg adds:
 - **Model info** (`-i`): display grammar statistics (structure count, entry distribution, top patterns)
 - **Skip brute** (`-b`): exclude Markov/OMEN entries during generation
 - **$HEX[] support**: decodes $HEX-encoded passwords in training, encodes non-printable output — on every generation path (`-G`, `-P`, `-A`), from one shared implementation
-- **File format compatible** with pcfg_cracker, pcfg-go and hashcat's `-a 4` PCFG attack: each reads a grammar trained here, and Cpcfg reads theirs. Train with `-x` for a grammar another tool will read: those tools drop every structure that uses Cpcfg's own `B` (date) type, and `R` and `-E` types likewise. `config.ini` describes every section type the grammar actually uses, including `B` (dates), `R` (repeats), the `L` leet transition and any `-E` category letters. One caveat: `Sem/` names its files by the whole type key (`N4.txt`) rather than by length (`4.txt`) as the other length-indexed directories do, so a reader must open the filenames `config.ini` lists rather than deriving them
+- **File format compatible** with pcfg_cracker, pcfg-go and hashcat's `-a 4` PCFG attack: each reads a grammar trained here, and Cpcfg reads theirs. A default grammar is readable by all of them: run by pcfg_cracker's own guesser, it finds the same 4,895 of 5,000 test targets at one million guesses as Cpcfg does. The opt-in `-B` (dates), `-R` (repeats) and `-E` (categories) add Cpcfg's own types, which the others cannot use: `B` stops pcfg_cracker (`KeyError: 'B8'`), hangs pcfg-go 0.5 and is dropped by pcfg-go 0.6 and hashcat. `config.ini` describes every section type the grammar actually uses, including `B` (dates), `R` (repeats), the `L` leet transition and any `-E` category letters. One caveat: `Sem/` names its files by the whole type key (`N4.txt`) rather than by length (`4.txt`) as the other length-indexed directories do, so a reader must open the filenames `config.ini` lists rather than deriving them
 - **Memory reporting**: RSS displayed at key phases
 
 ## Building
@@ -70,7 +70,7 @@ Training analyzes password structure and writes the resulting grammar to a direc
 | `-c <float>` | PCFG vs OMEN coverage split (0.0–1.0) | 0.6 |
 | `-n <int>` | OMEN n-gram size (2–5) | 4 |
 | `-a <int>` | OMEN alphabet size, in characters (at most 255) | 100 |
-| `-x` | Exchange format: dates train as digit runs, not `B`, so hashcat `-a 4`, pcfg_cracker and pcfg-go use every structure | off |
+| `-B` | Date sections: date-shaped digit runs train as Cpcfg's own `B` type, which other tools cannot read (default before 1.23) | off |
 | `-C <str>` | Add comments to config | — |
 
 **Examples:**
@@ -150,6 +150,8 @@ Every B password is decomposed exactly as training would (structure, terminals, 
 - **Gap closure simulation**: adding each missing category in order of impact, with the exact reachable % after each step, up to the merge ceiling
 - **Suggested commands** (`-M` merge, retrain) matched to the findings
 
+When the grammar has an OMEN share, `-D` also scores every missed password against the OMEN model and reports how many OMEN writes, so "reachable" is not read as the ceiling of what `-G` produces: on the test set, 45.0% by the grammar, 95.0% with OMEN.
+
 Limitations: multiword splitting is not replayed (the trie isn't saved), so compound words A split differently are attributed as alpha misses; diagnosis assumes the grammar was trained with the same cpcfg version (same leet/date rules).
 
 **Options:**
@@ -190,7 +192,7 @@ Up to 1.21 the `M` share (40% by default, `-c`) was trained but never generated.
 ### hashcat
 
 ```sh
-pcfg -x -t cracked.txt -g grammar
+pcfg -t cracked.txt -g grammar
 hashcat -m 0 -a 4 hashes.txt grammar
 ```
 
@@ -301,7 +303,9 @@ Probability format: `value\tprobability`, a decimal written to 17 significant di
 
 `file_totals.txt` keeps the integer counts that merge (`-M`) and diagnose (`-D`) need: one line per terminal file, `Alpha/6.txt\t2954`. A probability times its file's total rounds to the exact count. Other readers do not open it.
 
-Grammars trained with Cpcfg can be loaded by pcfg_cracker, pcfg-go and hashcat `-a 4`, and theirs by Cpcfg. Cpcfg-specific extensions are extra: the `Leet/` directory is ignored by the others, but a structure using the `B` (date), `R` (repeat) or an `-E` category type is dropped by them. `-x` trains without `B`.
+Grammars trained with Cpcfg can be loaded by pcfg_cracker, pcfg-go and hashcat `-a 4`, and theirs by Cpcfg. `config.ini` gives the ruleset version as 4.7, pcfg_cracker's format, and the Years, Context, Emails and Websites lists are always written, empty if need be, because pcfg_cracker opens them unconditionally. Cpcfg-specific extensions are extra: the `Leet/` directory is ignored by the others, but a structure using the `B` (date), `R` (repeat) or an `-E` category type stops or is dropped by them (see above). Those types are only written under `-B`, `-R` and `-E`.
+
+`config.ini` also records the parse options (`cpcfg_dates`, `cpcfg_repeats`, `cpcfg_categories`), so `-D` diagnoses a grammar as it was trained without the flags being repeated.
 
 ## How It Works
 
@@ -313,7 +317,7 @@ Each training password is parsed through 8 sequential detectors:
 2. **Emails** — `user@provider.tld` patterns
 3. **Websites** — `domain.tld` with optional `http://`/`www.` prefix
 4. **Years** — 4-digit years matching `19XX` or `20XX`
-5. **Dates** (not under `-x`) — 6/8-digit runs that parse as calendar dates in any common order (`YYYYMMDD`, `DDMMYYYY`, `MMDDYYYY`, `YYMMDD`, `DDMMYY`, `MMDDYY`), validated per month and leap years
+5. **Dates** (only under `-B`; otherwise they are digit runs) — 6/8-digit runs that parse as calendar dates in any common order (`YYYYMMDD`, `DDMMYYYY`, `MMDDYYYY`, `YYMMDD`, `DDMMYY`, `MMDDYY`), validated per month and leap years
 6. **Context-sensitive** — fixed patterns like `;p`, `<3`, `Mr.`, `No.1`
 7. **Alpha runs** — letter sequences, with multiword trie splitting for compound words. Leet chars between letters (`4 a e`, `3 e`, `0 o`, `1 i`, `5 s`, `7 t`, `@ a`, `$ s`, `! i`) fold into the word: `p4ssw0rd` trains as "password" plus a leet mask, exactly like a case mask
 8. **Digit runs** — digit sequences
@@ -328,7 +332,7 @@ Example: `password2024!` → `A8` `D4` `O1` (base structure `A8D4O1`)
 Inspired by SE#PCFG (TDSC 2025), as opt-in training flags:
 
 - **`-R`** types digit/alpha runs made of 2+ copies of a unit (`123123`, `hahaha`, `qazqazqaz`) as `R{len}` sections (`Repeats/{len}.txt`).
-- **`-E <dir>`** tags alpha words with a semantic category letter you define via wordlists: `dir/{X}*.txt`, one word per line in whatever capitalisation the list comes in, where `X` is the grammar type letter (reserved: `A D O Y X K E W C M L B R`). Words are matched after folding — lowercased by Unicode rules, leet characters folded to the letters they stand for — so `MÜLLER` and `Öztürk` match; matching is exact on the folded form, so `José` does not tag `jose1990`. A word in several category files takes the alphabetically first filename's letter. A file matching neither `{Letter}*.txt` nor `_*.txt` is reported and skipped rather than aborting the load. `mary123` then trains as `N4 D3` instead of `A4 D3`, and the grammar can regenerate `susan123` — vocabulary generalization through structure. Untagged words fall back to plain `A`. Terminals are stored per type key in `Sem/` (`N4.txt`), case/leet masks stay shared. Use the same `-E`/`-R` flags with `-D` so parsing matches.
+- **`-E <dir>`** tags alpha words with a semantic category letter you define via wordlists: `dir/{X}*.txt`, one word per line in whatever capitalisation the list comes in, where `X` is the grammar type letter (reserved: `A D O Y X K E W C M L B R`). Words are matched after folding — lowercased by Unicode rules, leet characters folded to the letters they stand for — so `MÜLLER` and `Öztürk` match; matching is exact on the folded form, so `José` does not tag `jose1990`. A word in several category files takes the alphabetically first filename's letter. A file matching neither `{Letter}*.txt` nor `_*.txt` is reported and skipped rather than aborting the load. `mary123` then trains as `N4 D3` instead of `A4 D3`, and the grammar can regenerate `susan123` — vocabulary generalization through structure. Untagged words fall back to plain `A`. Terminals are stored per type key in `Sem/` (`N4.txt`), case/leet masks stay shared. `-D` reads the `-E`/`-R`/`-B` settings a grammar was trained with from its `config.ini` (1.23 and later); for older grammars, pass the same flags.
 - **`-s <frac>`** (with `-E`) reserves a fraction of each terminal distribution's probability mass for corpus words never seen in training (SEPCA-style smoothing): unobserved corpus words are injected with equal pseudo-counts sized to that budget. A file named `_*.txt` in the corpus dir provides the vocabulary for untagged `A` terminals.
 
 ```sh
