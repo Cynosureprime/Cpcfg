@@ -87,6 +87,9 @@ static int apply_case_mask(const char *alpha, int alpha_bytelen,
         int n = utf8_decode(alpha + ai, alpha_bytelen - ai, &cp);
         if (n == 0) break;
         uint32_t mapped = (mask[mi] == 'U') ? utf8_to_upper(cp) : utf8_to_lower(cp);
+        /* y-diaeresis and micro uppercase out of Latin-1 (U+0178, U+039C):
+         * a single-byte terminal keeps its own byte for them. */
+        if (n == 1 && mapped >= 0x100) mapped = cp;
         /* Preserve the width the terminal was stored in: a single-byte
          * terminal must generate single-byte candidates, or the guess
          * carries different bytes from the password it was trained on. */
@@ -95,6 +98,11 @@ static int apply_case_mask(const char *alpha, int alpha_bytelen,
         mi++;
     }
     return oi;
+}
+
+static int omen_emit(const char *guess, int len, void *arg) {
+    worker_emit((Worker *)arg, guess, len);
+    return gen_done;
 }
 
 /* ---- Recursive guess expansion ---- */
@@ -175,7 +183,11 @@ static void expand_item(GenCtx *ctx, PTNode *nodes, int nnodes,
             memcpy(buf + alpha_start, w->saved, alpha_bytelen);
         }
     } else if (type_char == ST_MARKOV) {
-        return;
+        /* An M node at level L is every OMEN guess of level exactly L.  M is
+         * always a whole structure, so each guess is emitted directly. */
+        if (!ctx->omen) return;
+        for (int v = 0; v < ge->nvalues && !gen_done; v++)
+            omen_enumerate(ctx->omen, atoi(ge->values[v]), omen_emit, w);
     } else {
         for (int v = 0; v < ge->nvalues && !gen_done; v++) {
             int vlen = strlen(ge->values[v]);

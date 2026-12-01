@@ -293,6 +293,25 @@ static int is_interesting_keyboard(const char *combo, int len) {
     return 1;
 }
 
+/* A run that begins with a letter straight after a letter is the tail of a
+ * word, not a walk: "case21" broke at c-a and then read "ase21" as one,
+ * because a-s-e and 2-1 are adjacent and the run carries two types.  A walk
+ * must start at the beginning of the line or at a change of character class.
+ * On 60,000 dictionary words with digit suffixes this cut false walks from 54
+ * to 7 (each of the 7 a whole word starting the line, "polo01"), and kept
+ * every walk of a positive set, alone and after a word.  Allowing a tail of
+ * four letters or more instead kept 15 false walks and no extra true one. */
+static int starts_mid_word(const char *pw, int pwlen, int start) {
+    if (start == 0) return 0;
+    int b = start - 1;
+    while (b > 0 && ((unsigned char)pw[b] & 0xC0) == 0x80) b--;
+    uint32_t before, first;
+    if (utf8_decode(pw + b, pwlen - b, &before) == 0) return 0;
+    if (!utf8_is_alpha(before)) return 0;
+    if (utf8_decode(pw + start, pwlen - start, &first) == 0) return 0;
+    return utf8_is_alpha(first);
+}
+
 /* ---- Detect keyboard walks in a string ----
  * Returns number of walks found, fills walks[] with {start, len} pairs.
  * Max MAX_WALKS walks detected.
@@ -353,7 +372,8 @@ int detect_keyboard_walks(const char *pw, int pwlen, KbdWalk *walks, int max_wal
                 char tmp[256];
                 memcpy(tmp, pw + combo_start, combo_bytes);
                 tmp[combo_bytes] = 0;
-                if (is_interesting_keyboard(tmp, combo_bytes) && nwalks < max_walks) {
+                if (is_interesting_keyboard(tmp, combo_bytes) &&
+                    !starts_mid_word(pw, pwlen, combo_start) && nwalks < max_walks) {
                     walks[nwalks].start = combo_start;
                     walks[nwalks].len = combo_bytes;
                     nwalks++;
@@ -374,7 +394,8 @@ int detect_keyboard_walks(const char *pw, int pwlen, KbdWalk *walks, int max_wal
         char tmp[256];
         memcpy(tmp, pw + combo_start, combo_bytes);
         tmp[combo_bytes] = 0;
-        if (is_interesting_keyboard(tmp, combo_bytes) && nwalks < max_walks) {
+        if (is_interesting_keyboard(tmp, combo_bytes) &&
+            !starts_mid_word(pw, pwlen, combo_start) && nwalks < max_walks) {
             walks[nwalks].start = combo_start;
             walks[nwalks].len = combo_bytes;
             nwalks++;

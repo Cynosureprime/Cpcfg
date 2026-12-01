@@ -161,6 +161,8 @@ typedef struct {
 /* Grammar (for generation) - JudySL mapping type_string → GrammarEntryList* */
 typedef Pvoid_t Grammar;
 
+typedef struct OmenModel OmenModel;
+
 /* Generation context */
 typedef struct {
     Grammar grammar;            /* type → GrammarEntryList* */
@@ -173,6 +175,7 @@ typedef struct {
     int skip_case;              /* -k flag */
     int debug;                  /* -d flag */
     int nthreads;
+    OmenModel *omen;            /* NULL: grammar has no usable Omen data */
 } GenCtx;
 
 /* ---- Function declarations ---- */
@@ -220,6 +223,7 @@ extern Pvoid_t SemMap;                /* JudySL: folded word → category letter
 extern unsigned char SemLetters[256]; /* loaded category letters */
 extern int SemHaveFallback;           /* a _*.txt corpus was loaded */
 extern int DetectRepeats;             /* -R: repeated-string detector */
+extern int DetectDates;               /* 0 under -x: dates train as D runs */
 int  sem_load(const char *dir);       /* load categories; returns count, -1 on error */
 /* One fold for both sides of the semantic map: leet chars to their base
  * letter, everything else lowercased, each in its arrival byte width. */
@@ -348,6 +352,8 @@ static inline int pcfg_emit_line(char *out, const char *pass, int passlen) {
 int  decode_hex(const char *hex, char *out, int hexlen);
 void format_prob(double prob, char *buf, int buflen);
 void format_prob_ratio(int64_t count, int64_t total, char *buf, int buflen);
+int64_t pcfg_file_total(const char *path);
+int64_t pcfg_prob_count(const char *path, const char *probstr);
 void print_mem(const char *label);
 
 /* Multiword trie */
@@ -358,15 +364,24 @@ void  multiword_train_n(MultiWordTrie *mw, const char *pw, int pwlen, int64_t n)
 int   multiword_parse(MultiWordTrie *mw, const char *alpha, int alen,
                       int *parts, int max_parts);
 
-/* OMEN Markov trainer */
+/* OMEN Markov model (pcfg_omen.c) */
 typedef struct OmenTrainer OmenTrainer;
 OmenTrainer *omen_new(int ngram, int alphabet_size);
-void omen_build_alphabet(OmenTrainer *ot, Counter char_freq);
+void omen_count_chars(OmenTrainer *ot, const char *pw, int pwlen, int64_t n);
+void omen_build_alphabet(OmenTrainer *ot);
 void omen_train(OmenTrainer *ot, const char *pw, int pwlen);
 void omen_train_n(OmenTrainer *ot, const char *pw, int pwlen, int64_t n);
 void omen_smooth(OmenTrainer *ot);
-int  omen_save(OmenTrainer *ot, const char *omen_dir);
+int  omen_finish(OmenTrainer *ot, const char *omen_dir);
 void omen_free(OmenTrainer *ot);
+
+typedef int (*omen_emit_fn)(const char *guess, int len, void *arg);
+OmenModel *omen_model_load(const char *gramdir);
+int     omen_model_ngram(OmenModel *m);
+int64_t omen_enumerate(OmenModel *m, int level, omen_emit_fn fn, void *arg);
+int     omen_walk(OmenModel *m, int nchars, double temp, int max_level,
+                  char *out, int outmax, uint64_t *rng);
+int     omen_sample(OmenModel *m, double temp, char *out, int outmax, uint64_t *rng);
 
 /* Context-sensitive patterns */
 extern const char *context_patterns[];

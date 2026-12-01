@@ -12,8 +12,8 @@ Cpcfg trains on cracked passwords to learn structural patterns (e.g., "6 letters
 
 Cpcfg implements the full feature set of [pcfg-go](https://github.com/cyclone-github/pcfg-go), which itself extended the original [pcfg_cracker](https://github.com/lakiw/pcfg_cracker) by Matt Weir:
 
-- **8 password detectors** (from pcfg-go): keyboard walks (5 layouts), emails, websites, years, context-sensitive patterns, alpha runs with multiword splitting, digit runs, special characters
-- **OMEN Markov integration** (from pcfg-go): n-gram based character-level probability model
+- **8 password detectors** (from pcfg-go): keyboard walks (11 layouts), emails, websites, years, context-sensitive patterns, alpha runs with multiword splitting, digit runs, special characters
+- **OMEN Markov integration**: pcfg_cracker's character-level n-gram model. Its guesses interleave with the grammar's by probability, and its tables are identical to pcfg_cracker's on the same input
 - **Multiword detection** (from pcfg-go): trie-based splitting of compound passwords (e.g., "helloworld" → "hello" + "world")
 - **Priority queue generation** (from pcfg_cracker): guesses emitted in strict probability-descending order
 
@@ -22,7 +22,7 @@ Cpcfg adds:
 - **Parallel training**: job-queue architecture with double-buffered I/O and adaptive thread scaling
 - **Parallel generation**: popper/worker pipeline with pre-allocated buffers
 - **Single-pass I/O**: no file rewinding, works with pipes
-- **UTF-8 support**: Unicode alpha/case detection for Latin Extended, Cyrillic, Greek, CJK, Arabic, Hebrew, Thai
+- **UTF-8 support**: Unicode alpha detection for Latin Extended, Cyrillic, Greek, CJK, Arabic, Hebrew, Thai; case mapping from every same-length simple mapping in Unicode 18.0.0
 - **Admission filter** (`-f`): removes rare tokens below a count threshold, reducing grammar size by 80%+ (inspired by [hashcat PCFG](https://github.com/matrix/hashcat/tree/pcfg_ahf_v1.0) by matrix)
 - **Weighted wordlists** (`-w`): input format `count:password` — weights flow into every counter, the multiword trie, and the OMEN Markov model for frequency-aware training
 - **Leet folding**: `p4ssw0rd` trains as the word "password" plus a learned substitution mask, so one trained word regenerates all its leet spellings (applied like case masks at generation)
@@ -34,7 +34,7 @@ Cpcfg adds:
 - **Model info** (`-i`): display grammar statistics (structure count, entry distribution, top patterns)
 - **Skip brute** (`-b`): exclude Markov/OMEN entries during generation
 - **$HEX[] support**: decodes $HEX-encoded passwords in training, encodes non-printable output — on every generation path (`-G`, `-P`, `-A`), from one shared implementation
-- **File format compatible** with pcfg-go: trained grammars are interchangeable. `config.ini` describes every section type the grammar actually uses, including `B` (dates), `R` (repeats), the `L` leet transition and any `-E` category letters. One caveat: `Sem/` names its files by the whole type key (`N4.txt`) rather than by length (`4.txt`) as the other length-indexed directories do, so a reader must open the filenames `config.ini` lists rather than deriving them
+- **File format compatible** with pcfg_cracker, pcfg-go and hashcat's `-a 4` PCFG attack: each reads a grammar trained here, and Cpcfg reads theirs. Train with `-x` for a grammar another tool will read: those tools drop every structure that uses Cpcfg's own `B` (date) type, and `R` and `-E` types likewise. `config.ini` describes every section type the grammar actually uses, including `B` (dates), `R` (repeats), the `L` leet transition and any `-E` category letters. One caveat: `Sem/` names its files by the whole type key (`N4.txt`) rather than by length (`4.txt`) as the other length-indexed directories do, so a reader must open the filenames `config.ini` lists rather than deriving them
 - **Memory reporting**: RSS displayed at key phases
 
 ## Building
@@ -69,7 +69,8 @@ Training analyzes password structure and writes the resulting grammar to a direc
 | `-S` | Save sensitive data (full emails, URLs) | off |
 | `-c <float>` | PCFG vs OMEN coverage split (0.0–1.0) | 0.6 |
 | `-n <int>` | OMEN n-gram size (2–5) | 4 |
-| `-a <int>` | OMEN alphabet size | 100 |
+| `-a <int>` | OMEN alphabet size, in characters (at most 255) | 100 |
+| `-x` | Exchange format: dates train as digit runs, not `B`, so hashcat `-a 4`, pcfg_cracker and pcfg-go use every structure | off |
 | `-C <str>` | Add comments to config | — |
 
 **Examples:**
@@ -124,7 +125,7 @@ Sample passwords directly from the trained distribution instead of enumerating:
 pcfg -P -g <grammar_dir> [-n count] [-e temperature]
 ```
 
-Each sample draws a base structure weighted by `prob^(1/τ)`, then draws each terminal the same way, falling back to OMEN Markov generation for alpha slots with no trained data. τ = 1.0 is faithful to training; τ > 1 flattens the distribution for broader coverage; τ < 1 concentrates on the head. Sampling reaches deep, low-probability parts of the grammar without the priority queue's ordering overhead.
+Each sample draws a base structure weighted by `prob^(1/τ)`, then draws each terminal the same way, falling back to OMEN Markov generation for alpha slots with no trained data. Keyboard walks are drawn like any other terminal, and the `M` structure draws a whole OMEN word. τ = 1.0 is faithful to training; τ > 1 flattens the distribution for broader coverage; τ < 1 concentrates on the head. Sampling reaches deep, low-probability parts of the grammar without the priority queue's ordering overhead.
 
 ### Coverage diagnosis
 
@@ -158,7 +159,7 @@ Limitations: multiword splitting is not replayed (the trie isn't saved), so comp
 | `-g <grammar_dir>` | Grammar directory (created by prior `-t` training) | — |
 | `-n <int>` | Max guesses (0 = unlimited) | 0 |
 | `-b` | Skip OMEN/Markov guesses | off |
-| `-a` | Disable case mangling | off |
+| `-k` | Keep case as trained (no case mangling) | off |
 | `-d` | Debug: print parse trees instead of guesses | off |
 | `-T <int>` | Number of threads | auto |
 
@@ -174,6 +175,26 @@ pcfg -G -g /tmp/rockyou_grammar -n 10000000
 # Generate without Markov guesses
 pcfg -G -g /tmp/rockyou_grammar -b
 ```
+
+### OMEN
+
+The `M` base structure is OMEN, the Markov model that writes strings no terminal list holds: dates, digit runs, words the training set never saw. Its terminal list is `Omen/pcfg_omen_prob.txt`, the probability of one guess at each OMEN level. An `M` node at level L expands to every guess of level exactly L, so OMEN guesses interleave with the grammar's by probability, as in pcfg_cracker and hashcat. On a 20,000-password training set, against 5,000 others:
+
+| candidates | Cpcfg 1.21 | Cpcfg 1.22 | pcfg_cracker |
+|---|---|---|---|
+| 100,000 | 2,328 | 4,481 | 4,472 |
+| 1,000,000 | 2,462 | 4,895 | 4,881 |
+
+Up to 1.21 the `M` share (40% by default, `-c`) was trained but never generated. A grammar trained by 1.21 or earlier still generates its other structures; retrain it to generate OMEN guesses.
+
+### hashcat
+
+```sh
+pcfg -x -t cracked.txt -g grammar
+hashcat -m 0 -a 4 hashes.txt grammar
+```
+
+hashcat 8.1 reads the grammar, OMEN included.
 
 ## Integration with mdxfind
 
@@ -272,12 +293,15 @@ Training output is stored in the grammar directory with this structure:
 ├── Context/             # Context-sensitive patterns
 ├── Emails/              # Email providers
 ├── Websites/            # Website hosts and prefixes
-└── Omen/                # OMEN Markov model files
+├── Omen/                # OMEN Markov model, pcfg_cracker's nine files
+└── file_totals.txt      # Integer total of every terminal file
 ```
 
-Probability format: `value\tcount/total` (integer ratio, converted to float at load time).
+Probability format: `value\tprobability`, a decimal written to 17 significant digits, most probable first. Up to 1.21 it was `count/total`, which hashcat reads as the count alone; Cpcfg still reads that form.
 
-Grammars trained with Cpcfg can be loaded by pcfg-go's guesser, and vice versa. Cpcfg-specific extensions (the `Leet/` and `Dates/` directories, the `L`/`B` grammar types) are extra: pcfg-go ignores the unknown directories, while cpcfg uses them for leet-mask and date generation.
+`file_totals.txt` keeps the integer counts that merge (`-M`) and diagnose (`-D`) need: one line per terminal file, `Alpha/6.txt\t2954`. A probability times its file's total rounds to the exact count. Other readers do not open it.
+
+Grammars trained with Cpcfg can be loaded by pcfg_cracker, pcfg-go and hashcat `-a 4`, and theirs by Cpcfg. Cpcfg-specific extensions are extra: the `Leet/` directory is ignored by the others, but a structure using the `B` (date), `R` (repeat) or an `-E` category type is dropped by them. `-x` trains without `B`.
 
 ## How It Works
 
@@ -285,11 +309,11 @@ Grammars trained with Cpcfg can be loaded by pcfg-go's guesser, and vice versa. 
 
 Each training password is parsed through 8 sequential detectors:
 
-1. **Keyboard walks** — adjacent keys on QWERTY/JCUKEN/QWERTZ/AZERTY/Dvorak (min 4 chars, >=2 char types)
+1. **Keyboard walks** — adjacent keys on 11 layouts (min 4 keys, >=2 char types), starting at the beginning of the line or at a change of character class, so `case21` is a word and digits, not `c` + walk `ase21`
 2. **Emails** — `user@provider.tld` patterns
 3. **Websites** — `domain.tld` with optional `http://`/`www.` prefix
 4. **Years** — 4-digit years matching `19XX` or `20XX`
-5. **Dates** — 6/8-digit runs that parse as calendar dates in any common order (`YYYYMMDD`, `DDMMYYYY`, `MMDDYYYY`, `YYMMDD`, `DDMMYY`, `MMDDYY`), validated per month and leap years
+5. **Dates** (not under `-x`) — 6/8-digit runs that parse as calendar dates in any common order (`YYYYMMDD`, `DDMMYYYY`, `MMDDYYYY`, `YYMMDD`, `DDMMYY`, `MMDDYY`), validated per month and leap years
 6. **Context-sensitive** — fixed patterns like `;p`, `<3`, `Mr.`, `No.1`
 7. **Alpha runs** — letter sequences, with multiword trie splitting for compound words. Leet chars between letters (`4 a e`, `3 e`, `0 o`, `1 i`, `5 s`, `7 t`, `@ a`, `$ s`, `! i`) fold into the word: `p4ssw0rd` trains as "password" plus a leet mask, exactly like a case mask
 8. **Digit runs** — digit sequences
@@ -374,7 +398,6 @@ Key optimizations:
 - Job-queue parallel training with persistent worker threads
 - Thread-local Judy arrays with single post-merge
 - Pool-allocated trie nodes for multiword detection
-- Inline integer-to-ASCII for probability output (no `snprintf`)
 - Single-pass file reading (no rewind)
 
 ## Companion tool: `tools/stylegen`

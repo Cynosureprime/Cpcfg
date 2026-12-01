@@ -30,6 +30,7 @@ Pvoid_t SemMap;                    /* folded word → category letter (0 = fallb
 unsigned char SemLetters[256];
 int SemHaveFallback;
 int DetectRepeats;
+int DetectDates = 1;
 
 /* Type letters already used by the grammar; category files may not take them */
 static const char *sem_reserved = "ADOYXKEWCMLBR";
@@ -611,8 +612,10 @@ int pcfg_parse(char *pw, int pwlen, Section *sects, int maxsects,
         }
     }
 
-    /* Phase 1d-2: Date-shaped digit runs (6 or 8 digits) */
-    for (int j = 0; j < pwlen; ) {
+    /* Phase 1d-2: Date-shaped digit runs (6 or 8 digits).  Off under -x:
+     * B is Cpcfg's own type, and hashcat -a 4, pcfg_cracker and pcfg-go
+     * drop every structure that uses it. */
+    for (int j = 0; j < pwlen && DetectDates; ) {
         if (tag[j] != TAG_NONE || pw[j] < '0' || pw[j] > '9') { j++; continue; }
         int rs = j;
         int clean = 1;

@@ -529,7 +529,6 @@ int pcfg_train(const char *infile, const char *outdir, TrainCtx *ctx) {
     /* Sequential state: multiword trie + OMEN (run on main thread) */
     MultiWordTrie *mwtrie = multiword_new(5, 4, 21);
     OmenTrainer *omen = omen_new(ctx->ngram_size, ctx->alphabet_size);
-    Counter char_freq = NULL;
     int alphabet_built = 0;
     char *decoded_main = malloc(PCFG_MAXLINE);
 
@@ -610,11 +609,8 @@ int pcfg_train(const char *infile, const char *outdir, TrainCtx *ctx) {
             multiword_train_n(mwtrie, pw, pwlen, weight);
 
             if (!alphabet_built) {
-                /* Collect char frequencies for OMEN alphabet */
-                for (int ci = 0; ci < pwlen; ci++) {
-                    char cs[2] = { pw[ci], '\0' };
-                    counter_inc_n(&char_freq, cs, weight);
-                }
+                /* Character frequencies for the OMEN alphabet */
+                omen_count_chars(omen, pw, pwlen, weight);
             } else {
                 /* OMEN n-gram training */
                 omen_train_n(omen, pw, pwlen, weight);
@@ -623,8 +619,7 @@ int pcfg_train(const char *infile, const char *outdir, TrainCtx *ctx) {
 
         /* After first buffer: build OMEN alphabet */
         if (!alphabet_built) {
-            omen_build_alphabet(omen, char_freq);
-            counter_free(&char_freq);
+            omen_build_alphabet(omen);
             alphabet_built = 1;
             fprintf(stderr, "pcfg: alphabet built from first buffer\n");
 
@@ -702,9 +697,6 @@ int pcfg_train(const char *infile, const char *outdir, TrainCtx *ctx) {
     wait_for(FreeWaiting, TO_BE, MAX_JOBS);
     release(FreeWaiting);
 
-    /* Smooth OMEN levels */
-    omen_smooth(omen);
-
     /* Poison pill */
     if (ThreadCount > 0) {
         possess(FreeWaiting);
@@ -733,19 +725,21 @@ int pcfg_train(const char *infile, const char *outdir, TrainCtx *ctx) {
     fprintf(stderr, " done\n");
     print_mem("after merge");
 
+    /* OMEN: smooth, count keyspace, write Omen/.  The M structure is
+     * added only when OMEN has levels to generate, as pcfg_cracker does. */
+    int omen_levels;
+    {
+        char omen_dir[PCFG_MAXPATH];
+        snprintf(omen_dir, sizeof(omen_dir), "%s/Omen", outdir);
+        omen_levels = omen_finish(omen, omen_dir);
+    }
+
     /* Inject M (Markov) entry */
-    if (ctx->coverage < 1.0 && ctx->total_passwords > 0) {
+    if (omen_levels > 0 && ctx->coverage < 1.0 && ctx->total_passwords > 0) {
         int64_t markov_count = (int64_t)((ctx->total_passwords / ctx->coverage)
                                           - ctx->total_passwords);
         if (markov_count > 0)
             counter_inc_n(&ctx->cnt_base, "M", markov_count);
-    }
-
-    /* Save OMEN files */
-    {
-        char omen_dir[PCFG_MAXPATH];
-        snprintf(omen_dir, sizeof(omen_dir), "%s/Omen", outdir);
-        omen_save(omen, omen_dir);
     }
 
     /* Skip multiword_free/omen_free — we're about to exit and the OS

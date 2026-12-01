@@ -1,6 +1,9 @@
 .\" pcfg(1) -- man-macro reference page
-.\" $Revision: 1.5 $
+.\" $Revision: 1.6 $
 .\" $Log: pcfg.1,v $
+.\" Revision 1.6  2026/12/01 00:26:20  dlr
+.\" Document pcfg 1.22: -x, OMEN generation (new OMEN section), GRAMMAR FILES (decimal probabilities, file_totals.txt, types other readers drop), Unicode 18.0.0 case tables, walks may not start inside a word, -P samples walks and OMEN, -b now effective, merge counts exact, hashcat example.
+.\"
 .\" Revision 1.5  2026/09/09 12:50:53  dlr
 .\" Document -D, -P, -E, -s, -R, -e and -o
 .\"
@@ -35,7 +38,7 @@
 .\" Revision 1.1  2026/08/29 17:16:18  dlr
 .\" Initial revision: pcfg(1) man page. All 20 getopt options verified against the switch in pcfg.c. Documents the five modes, the training and generation option sets, and an OVERLOADED OPTIONS section for -n and -a, which mean different things per mode. Records that -a always requires an argument in both modes because it is declared a: even though the built-in help shows it as a bare flag for generation, so the documented generation form fails; supply an ignored value. Records -r as an undocumented alias for -g, and -h and -V as absent from the help. BUILDING notes that pcfg is the first Makefile target so a bare make builds it despite there being no all target.
 .\"
-.TH PCFG 1 "2026-09-07" "pcfg 1.20" "Password Recovery"
+.TH PCFG 1 "2026-11-30" "pcfg 1.22" "Password Recovery"
 .SH NAME
 pcfg \- probabilistic context-free grammar password generator
 .SH SYNOPSIS
@@ -99,8 +102,14 @@ layouts.  See
 .BR "TEXT ENCODING" ,
 .B "CASE MAPPING"
 and
-.BR "KEYBOARD WALKS" ,
-all of which changed behaviour in 1.20.
+.BR "KEYBOARD WALKS" .
+.PP
+A grammar is a pcfg_cracker ruleset: pcfg_cracker, pcfg-go and hashcat's
+.B \-a 4
+attack read one trained here, and pcfg reads theirs.  See
+.B "GRAMMAR FILES"
+and
+.BR OMEN .
 .PP
 Every mode reads or writes a
 .I grammar directory
@@ -150,7 +159,12 @@ Draw candidates from the
 .B \-g
 grammar at random, weighted by
 .RI prob ^(1/ tau ),
-rather than enumerating them in probability order.  The count comes from
+rather than enumerating them in probability order.  Keyboard walks are drawn
+like any other terminal, and the OMEN structure draws a whole Markov word: a
+length weighted by its OMEN length level, then a walk weighted
+.RI e ^(\-level/ tau )
+at each character.  Before 1.22 both were skipped, so a grammar whose top
+structure was a walk never sampled one.  The count comes from
 .BR \-n ;
 .B \-e
 sets
@@ -183,9 +197,10 @@ sum, and the largest is the one worth acting on.
 reads
 .B $HEX[]
 input.  It must be given the same
-.B \-E
-and
+.BR \-E ,
 .B \-R
+and
+.B \-x
 flags the grammar was trained with, because the grammar does not record them.
 .TP
 .BI \-M " grammardir"
@@ -195,6 +210,15 @@ Combine two grammars into the
 output directory.  Give
 .B \-M
 exactly twice; one or more than two is a fatal error.
+.IP
+Counts are combined exactly, from each grammar's
+.B file_totals.txt
+(see
+.BR "GRAMMAR FILES" ).
+A grammar without one, from pcfg-go or pcfg_cracker, is merged by its
+probabilities, which keeps the proportions within each file but not their
+weight against the other grammar.  The OMEN model is not mergeable; the first
+grammar's is copied.
 .SH "TRAINING OPTIONS"
 .TP
 .BI \-g " dir"
@@ -219,8 +243,12 @@ Save sensitive data.  Retains email addresses and full URLs in the grammar,
 which are discarded by default.
 .TP
 .BI \-c " coverage"
-Split between PCFG and OMEN generation, from 0.0 to 1.0.  Default 0.6.
-Values outside that range are a fatal error.
+Split between PCFG and OMEN generation, from 0.0 to 1.0.  Default 0.6, which
+gives the OMEN structure
+.B M
+40% of the base-structure probability.  1.0 trains no OMEN share.  If no OMEN
+level can be generated the share is left out, whatever the value.  Values
+outside that range are a fatal error.
 .TP
 .BI \-n " size"
 OMEN n-gram size, 2 to 5.  Default 4.
@@ -233,8 +261,8 @@ was given.  The two modes are mutually exclusive, so this is unambiguous in
 use, but it is why the option appears in both lists below.
 .TP
 .BI \-a " size"
-Alphabet size for the Markov model.  Default 100.  Training only \(em it has
-no effect on generation.
+Alphabet size for the Markov model, in characters.  Default 100, at most 255.
+Training only \(em it has no effect on generation.
 .TP
 .B \-R
 Detect repeated strings.  A run that is a shorter string repeated \(em
@@ -243,6 +271,24 @@ Detect repeated strings.  A run that is a shorter string repeated \(em
 \(em is typed
 .B R
 rather than split into its character classes.  Off by default.
+.TP
+.B \-x
+Exchange format.  Do not type 6- and 8-digit dates as
+.B B
+sections; they train as digit runs, as in pcfg_cracker.
+.B B
+is pcfg's own type, and hashcat
+.BR "\-a 4" ,
+pcfg_cracker and pcfg-go drop every structure that uses it.  On a test
+grammar that was 29.7% of the base-structure probability, two structures out
+of 148.  Use
+.B \-x
+for a grammar that another tool will read.  pcfg's own results are unchanged
+by it on that grammar: 4,895 targets in the first million either way.
+.B \-R
+and
+.B \-E
+sections are pcfg-only in the same way.
 .TP
 .BI \-E " dir"
 Semantic categories.  Every
@@ -310,7 +356,10 @@ under
 .BR "TRAINING OPTIONS" .
 .TP
 .B \-b
-Skip the OMEN and Markov guesses, emitting only grammar-derived candidates.
+Skip the OMEN guesses, emitting only grammar-derived candidates.  Before 1.22
+OMEN was never generated, so
+.B \-b
+changed nothing.
 .TP
 .B \-k
 Keep case as trained: suppress case mangling.  By default the generator
@@ -356,6 +405,112 @@ The version is the RCS revision of
 not a separately maintained number, so it always names the source that built
 the binary. It was a hand-maintained constant until 1.18, and had drifted: the
 source read 1.05 while the shipped binary reported 1.04.
+.SH "GRAMMAR FILES"
+The grammar directory has pcfg_cracker's layout:
+.B config.ini
+and
+.BR Grammar/grammar.txt ,
+a directory per terminal type with one file per length, and
+.BR Omen/ .
+Each terminal file holds
+.IR value \(rs t probability ,
+most probable first.
+.PP
+Probabilities are decimal, written to 17 significant digits.  1.21 and
+earlier wrote
+.IR count / total ,
+which hashcat reads as the count alone, because it parses the field as a
+number, so hashcat found 5 usable structures in a grammar of 159.  pcfg still
+reads that form.
+.PP
+The integer counts, which merge and diagnose need, are kept in
+.B file_totals.txt
+at the top of the grammar: one line per terminal file,
+.IR path \(rs t total ,
+such as
+.BR "Alpha/6.txt\ \ 2954" .
+A probability times its file's total rounds to the exact count.  Other
+readers do not open the file.  Without it a grammar still generates; only
+.B \-M
+and
+.B \-D
+fall back to proportions.
+.PP
+Types pcfg_cracker does not have \(em
+.B B
+dates,
+.B R
+repeats and the
+.B \-E
+category letters \(em are skipped by the other readers along with every
+structure that uses them.  See
+.BR \-x .
+.SH OMEN
+OMEN is the Markov model behind the
+.B M
+structure, which generates strings no terminal list holds: dates, digit runs
+and words the training set did not contain.  It is pcfg_cracker's model, file
+for file, and the IP, EP, CP and LN tables pcfg trains are identical to
+pcfg_cracker's on the same input.
+.PP
+The model works in characters: a well-formed UTF-8 sequence, or a single byte
+where the input is not UTF-8.  The alphabet is the
+.B \-a
+most common characters of passwords at least
+.B \-n
+characters long.  A password trains every n-gram it has that lies in the
+alphabet, at lengths up to 21 characters.  Each starting context, transition
+and length is given a level from 0 to 10, its rounded negative log
+probability.
+.PP
+A guess's level is the sum of its length, starting-context and transition
+levels.  Training counts the guesses at each level up to 18 into
+.BR Omen/omen_keyspace.txt ,
+scores a sample of the training passwords into
+.BR Omen/omen_pws_per_level.txt ,
+and divides the two into
+.BR Omen/pcfg_omen_prob.txt ,
+the probability of one guess at each level.  The sample is a fixed 1,000,000
+lines, so on a larger set those two files are estimates.
+.PP
+In generation that file is
+.BR M 's
+terminal list.  An
+.B M
+node at level
+.I L
+expands to every guess of level exactly
+.IR L ,
+and carries
+.BR M 's
+probability times the level's, so OMEN guesses interleave with the PCFG ones
+by probability, as in pcfg_cracker and hashcat.  On a 20,000-password
+training set, against 5,000 others:
+.PP
+.RS
+.nf
+.ta 14n +12n +12n
+candidates	1.21	1.22	pcfg_cracker
+100,000	2,328	4,481	4,472
+1,000,000	2,462	4,895	4,881
+.fi
+.RE
+.PP
+Most of the difference is dates: 2,426 of the targets were 8-digit dates the
+training list did not hold.
+.PP
+Until 1.22 the
+.B M
+share was trained and never generated, and the Omen files had a shape no
+other reader accepted: byte n-grams, an index from length 0, a one-line
+alphabet.  A grammar trained by 1.21 or earlier still generates its PCFG
+structures, and
+.B \-G
+says that its OMEN share needs a retrain;
+.B \-A
+and
+.B \-P
+read its old Omen files.
 .SH "TEXT ENCODING"
 Training is byte-faithful.  A hash covers bytes, so a terminal is stored in
 the encoding it arrived in: a CP1252 corpus trains to CP1252 terminals and a
@@ -383,17 +538,43 @@ rather than merely misread.  Re-encoding then widened such a byte back into
 two UTF-8 bytes, which changes the string and therefore the digest: a
 terminal trained that way could never match the hash it came from.
 .SH "CASE MAPPING"
-Case is classified and mapped per codepoint.  Latin Extended-A
-(U+0100\-U+017F) is not a single parity run: even-is-uppercase holds to
-U+0137, inverts for U+0139\-U+0148, and resumes at U+014A.  One parity test
-across the block is wrong for 18 of the 120 codepoints, and in the inverted
-run it does not merely fail to change case \(em it maps a lowercase letter
-to a different letter, Polish l-stroke to N-acute.  Polish, Slovak, Czech
-and Latvian corpora were affected.  Corrected in 1.20.
+Case is classified and mapped per codepoint, from every simple case mapping
+in Unicode 18.0.0 whose two sides have the same UTF-8 length, so a case mask
+never changes a candidate's length.  A capital is any letter with a lowercase
+form.
 .PP
-U+0130 and U+0131, the Turkish dotted and dotless I, are deliberately left
-unmapped.  Their case rule is locale-specific, and asserting it for every
-corpus is how a Turkish-only mapping leaks into German text.
+Up to 1.21 the tables were written by hand and covered ASCII, Latin-1, part
+of Latin Extended-A, basic Greek and basic Cyrillic.  216 of 376 capitals in
+U+00C0\-U+024F, U+0386\-U+03AB and U+0400\-U+052F were neither recognised
+as capitals nor lowered: the Polish, Czech and Slovak
+.BR \[u0179] ,
+.B \[u017B]
+and
+.BR \[u017D] ;
+French
+.BR \[u0178] ;
+Romanian S- and T-comma; every Greek capital with tonos; and Ukrainian ghe
+with upturn and the Kazakh, Tatar and Bashkir letters.  A capitalised word
+such as
+.B \[u017B]aba
+trained apart from
+.BR \[u017C]aba ,
+splitting its probability, and no case mask could produce it.  Now 2 remain,
+Latin A and T with stroke, whose lowercase forms are a byte longer.  1.20
+had already corrected Latin Extended-A's parity, which inverts at U+0139:
+a single test there mapped Polish l-stroke to N-acute.
+.PP
+Left unmapped on purpose: U+0130 and U+0131, the Turkish dotted and dotless
+I, whose case rule is locale-specific, so asserting it for every corpus is
+how a Turkish-only mapping leaks into German text; and U+1E9E, capital sharp
+s.
+.PP
+A single-byte terminal keeps one byte per letter.
+.B \(:y
+and the micro sign uppercase out of Latin-1, so in a single-byte terminal
+they keep their own byte.  CP1252 has capitals at 0x8A, 0x8C, 0x8E and 0x9F,
+but a byte that is not UTF-8 is read as its Latin-1 codepoint, and those are
+control characters there, so they are not lowered.
 .SH "KEYBOARD WALKS"
 A walk is a run of at least four keys adjacent on some layout, where
 adjacent means the row and the column each differ by no more than one.
@@ -438,6 +619,25 @@ and
 .B asdfghjkl
 are therefore still not walks, deliberately.  A short list of look-alike
 words is excluded outright as well.
+.PP
+A walk starts at the beginning of the line or at a change of character class,
+never at a letter that follows a letter.  Before 1.22
+.B case21
+trained as
+.B c
+and the walk
+.BR ase21 :
+.BR c \- a
+breaks the run, and
+.BR a \- s \- e
+and
+.BR 2 \- 1
+are adjacent and give the remainder two types.  Any word ending in a few
+adjacent letters before digits could lose its tail that way.  On 60,000
+dictionary words with digit suffixes, false walks fell from 54 to 7, each of
+the 7 a whole word starting the line
+.RB ( polo01 ),
+and every walk of a test set was still found, alone and after a word.
 .PP
 Years and walks no longer collide.  The year pass tested one byte and wrote
 four, overwriting whatever an earlier pass owned:
@@ -517,6 +717,15 @@ pcfg \-G \-g grammar \-k \-n 10000000 > candidates.txt
 .fi
 .RE
 .PP
+Train a grammar for hashcat's PCFG attack, and use it there:
+.PP
+.RS
+.nf
+pcfg \-x \-t leak.txt \-g grammar
+hashcat \-m 0 \-a 4 hashes.txt grammar
+.fi
+.RE
+.PP
 Combine grammars trained on two different corpora:
 .PP
 .RS
@@ -542,6 +751,11 @@ acceptance rule \(em were found here while confirming those.
 ASCII training is unchanged by all of this, and was checked rather than
 assumed: the same 101 base structures and a byte-identical 50,000-candidate
 stream.
+.PP
+The five corrections in 1.22 \(em OMEN generation, the case tables, decimal
+probabilities, walks inside words and sampling of walks and OMEN \(em were
+found while writing the word-generation chapter of a book, by comparing
+pcfg with pcfg_cracker and hashcat 8.1 on the same training data.
 .SH "SEE ALSO"
 .BR mdxfind (1),
 .BR procrule (1),

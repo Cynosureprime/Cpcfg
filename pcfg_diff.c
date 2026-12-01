@@ -78,13 +78,10 @@ static void load_tsv_into(Counter *c, int64_t *total_out, const char *path) {
         if (!tab) continue;
         *tab = '\0';
         char *probstr = tab + 1;
-        int64_t count;
-        char *slash = strchr(probstr, '/');
-        if (slash) {
-            count = strtoll(probstr, NULL, 10);
-        } else {
-            /* float format (pcfg-go): approximate a count that preserves
-             * the ratios within the file */
+        int64_t count = pcfg_prob_count(path, probstr);
+        if (count <= 0) {
+            /* no recorded total (pcfg-go, pcfg_cracker): approximate a
+             * count that preserves the ratios within the file */
             double p = strtod(probstr, NULL);
             count = (int64_t)(p * 1000000.0);
             if (count < 1) count = 1;

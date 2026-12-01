@@ -11,7 +11,10 @@
  *      that entry's value set (all values in an entry share the same prob)
  *   3. For A slots with no trained data, fall back to OMEN Markov generation
  *      with temperature applied to character transition weights
- *   4. Structures containing K or M slots are skipped entirely
+ *   4. K slots sample Keyboard/ like any other terminal, and an M structure
+ *      is one OMEN word: a length weighted by its LN level, then a walk
+ *      weighted e^(-level/temp) at each step.  Both used to be skipped, so a
+ *      grammar whose top structure was a walk never sampled one.
  *
  * Temperature τ = 1.0 samples faithfully from the trained distribution.
  * τ > 1.0 flattens the distribution (more novel/exploratory output).
@@ -53,176 +56,6 @@ static inline int rand_n(int n) {
 /* Uniform double [0, 1) */
 static inline double rand_double(void) {
     return (double)(splitmix64() >> 11) * (1.0 / (double)(1ULL << 53));
-}
-
-/* ---- OMEN generation (mirrored from pcfg_ahf.c, with temperature) ---- */
-typedef struct {
-    char *alphabet;
-    int   alpha_len;
-    int   ngram;
-    Pvoid_t ip_levels;
-    Pvoid_t cp_levels;
-    Pvoid_t ep_levels;
-    int ln_levels[32];
-} SampleOmen;
-
-static SampleOmen *omen_load_sample(const char *gramdir) {
-    SampleOmen *og = calloc(1, sizeof(SampleOmen));
-    char path[PCFG_MAXPATH];
-    char line[1024];
-
-    snprintf(path, sizeof(path), "%s/Omen/config.txt", gramdir);
-    FILE *fp = fopen(path, "r");
-    if (!fp) { free(og); return NULL; }
-    while (fgets(line, sizeof(line), fp))
-        if (strncmp(line, "ngram=", 6) == 0) og->ngram = atoi(line + 6);
-    fclose(fp);
-    if (og->ngram < 2) og->ngram = 4;
-
-    snprintf(path, sizeof(path), "%s/Omen/alphabet.txt", gramdir);
-    fp = fopen(path, "r");
-    if (!fp) { free(og); return NULL; }
-    if (fgets(line, sizeof(line), fp)) {
-        int len = strlen(line);
-        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) len--;
-        line[len] = '\0';
-        og->alphabet = strdup(line);
-        og->alpha_len = len;
-    }
-    fclose(fp);
-    if (!og->alphabet || og->alpha_len == 0) { free(og); return NULL; }
-
-    snprintf(path, sizeof(path), "%s/Omen/IP.level", gramdir);
-    fp = fopen(path, "r");
-    if (fp) {
-        while (fgets(line, sizeof(line), fp)) {
-            int len = strlen(line);
-            while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) len--;
-            line[len] = '\0';
-            char *tab = strchr(line, '\t');
-            if (!tab) continue;
-            Word_t *pv;
-            JSLI(pv, og->ip_levels, (uint8_t *)(tab + 1));
-            *pv = (Word_t)atoi(line);
-        }
-        fclose(fp);
-    }
-
-    snprintf(path, sizeof(path), "%s/Omen/CP.level", gramdir);
-    fp = fopen(path, "r");
-    if (fp) {
-        while (fgets(line, sizeof(line), fp)) {
-            int len = strlen(line);
-            while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) len--;
-            line[len] = '\0';
-            char *tab = strchr(line, '\t');
-            if (!tab) continue;
-            Word_t *pv;
-            JSLI(pv, og->cp_levels, (uint8_t *)(tab + 1));
-            *pv = (Word_t)atoi(line);
-        }
-        fclose(fp);
-    }
-
-    return og;
-}
-
-/*
- * Generate one alpha word via OMEN Markov with temperature.
- *
- * Temperature is applied by converting levels to weights: w = e^(-level/τ)
- * then sampling proportionally. At τ=1.0 this is faithful to the trained
- * distribution. At τ>1.0 the distribution flattens (more variety).
- */
-static int omen_sample_word(SampleOmen *og, int target_len, double temp,
-                            char *out) {
-    if (!og || target_len < og->ngram || target_len > 30) return 0;
-
-    int prefix_len = og->ngram - 1;
-    double inv_temp = 1.0 / temp;
-
-    /* Try to find a valid starting prefix */
-    for (int attempt = 0; attempt < 300; attempt++) {
-
-        /* Sample start prefix weighted by IP levels */
-        /* Build a small candidate pool from random prefixes, pick by weight */
-        char prefix[8];
-        double total_w = 0.0;
-        char pool[16][8];
-        double pool_w[16];
-        int pool_n = 0;
-
-        for (int t = 0; t < 32 && pool_n < 16; t++) {
-            char cand[8];
-            for (int i = 0; i < prefix_len; i++)
-                cand[i] = og->alphabet[rand_n(og->alpha_len)];
-            cand[prefix_len] = '\0';
-
-            Word_t *pv;
-            JSLG(pv, og->ip_levels, (uint8_t *)cand);
-            int level = pv ? (int)*pv : 10;
-            double w = exp(-level * inv_temp);
-            if (w > 0.0) {
-                memcpy(pool[pool_n], cand, prefix_len + 1);
-                pool_w[pool_n] = w;
-                total_w += w;
-                pool_n++;
-            }
-        }
-        if (pool_n == 0) continue;
-
-        /* Weighted draw from pool */
-        double r = rand_double() * total_w;
-        double acc = 0.0;
-        int chosen = 0;
-        for (int i = 0; i < pool_n; i++) {
-            acc += pool_w[i];
-            if (r <= acc) { chosen = i; break; }
-        }
-        memcpy(prefix, pool[chosen], prefix_len + 1);
-
-        /* Build word character by character */
-        memcpy(out, prefix, prefix_len);
-        int pos = prefix_len;
-        int ok = 1;
-
-        while (pos < target_len) {
-            /* Compute weights for each alphabet char */
-            double weights[256];
-            double wtotal = 0.0;
-            char key[16];
-
-            for (int c = 0; c < og->alpha_len; c++) {
-                memcpy(key, out + pos - prefix_len, prefix_len);
-                key[prefix_len] = og->alphabet[c];
-                key[prefix_len + 1] = '\0';
-
-                Word_t *pv;
-                JSLG(pv, og->cp_levels, (uint8_t *)key);
-                int level = pv ? (int)*pv : 10;
-                double w = exp(-level * inv_temp);
-                weights[c] = w;
-                wtotal += w;
-            }
-
-            if (wtotal <= 0.0) { ok = 0; break; }
-
-            /* Weighted sample */
-            double pick = rand_double() * wtotal;
-            double acc2 = 0.0;
-            int ci = 0;
-            for (int c = 0; c < og->alpha_len; c++) {
-                acc2 += weights[c];
-                if (pick <= acc2) { ci = c; break; }
-            }
-            out[pos++] = og->alphabet[ci];
-        }
-
-        if (!ok || pos != target_len) continue;
-        out[pos] = '\0';
-        return pos;
-    }
-    return 0;
 }
 
 /* ---- Weighted sampler for a GrammarEntryList ----
@@ -294,11 +127,12 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
     if (temp <= 0.0) temp = 1.0;
     double inv_temp = 1.0 / temp;
 
-    /* OMEN fallback — optional; if unavailable, A slots without trained
-     * terminals will be skipped rather than crashing */
-    SampleOmen *og = omen_load_sample(gramdir);
+    /* OMEN: M structures, and A slots without trained terminals.  Optional;
+     * without it those are skipped rather than crashing. */
+    OmenModel *og = ctx->omen ? ctx->omen : omen_model_load(gramdir);
     if (!og)
-        fprintf(stderr, "pcfg: sample: no OMEN data, alpha fallback disabled\n");
+        fprintf(stderr, "pcfg: sample: no OMEN data, M structures and the "
+                "alpha fallback disabled\n");
 
     fprintf(stderr,
         "pcfg: sample mode: %d structures, τ=%.3f, %" PRId64 " passwords\n",
@@ -309,6 +143,7 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
                ^ 0xdeadbeefcafeULL;
     /* Warm up */
     for (int i = 0; i < 16; i++) splitmix64();
+    uint64_t orng = splitmix64() | 1;
 
     /* Pre-compute base structure weights for sampling */
     double *base_weights = malloc(ctx->nbases * sizeof(double));
@@ -316,11 +151,11 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
 
     double base_total = 0.0;
     for (int i = 0; i < ctx->nbases; i++) {
-        /* Skip structures containing K or M slots */
+        /* M structures need the OMEN model */
         int skip = 0;
         for (int j = 0; j < ctx->bases[i].nreplace; j++) {
             char t = ctx->bases[i].replacements[j][0];
-            if (t == ST_KEYBOARD || t == ST_MARKOV) { skip = 1; break; }
+            if (t == ST_MARKOV && !og) { skip = 1; break; }
         }
         if (skip) {
             base_weights[i] = 0.0;
@@ -386,9 +221,12 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
             int  tlen  = atoi(type + 1);
             if (tlen < 0) tlen = 0;
 
-            if (tchar == ST_KEYBOARD || tchar == ST_MARKOV) {
-                ok = 0;
-                break;
+            if (tchar == ST_MARKOV) {
+                int wlen = og ? omen_sample(og, temp, pw + pwpos,
+                                            SAMPLE_MAXPW - pwpos, &orng) : 0;
+                if (wlen <= 0) { ok = 0; break; }
+                pwpos += wlen;
+                continue;
             }
 
             if (tchar == ST_ALPHA || SemLetters[(unsigned char)tchar]) {
@@ -406,7 +244,8 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
                 } else if (og && tlen > 0) {
                     /* OMEN Markov fallback */
                     char word[64];
-                    int wlen = omen_sample_word(og, tlen, temp, word);
+                    int wlen = omen_walk(og, tlen, temp, 0, word,
+                                         (int)sizeof(word), &orng);
                     if (wlen <= 0 || pwpos + wlen >= SAMPLE_MAXPW) { ok = 0; break; }
                     last_alpha_start = pwpos;
                     memcpy(pw + pwpos, word, wlen);
@@ -440,9 +279,12 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
                      * bytes into a one-byte slot and walk over the next
                      * character.  utf8_encode_width() keeps the arrival
                      * width, which is also what the terminal was trained on.
-                     * For n >= 2 the width is unchanged either way: every
-                     * mapping in utf8_to_upper/lower is +/-0x20, 0x50 or 1
-                     * and stays inside its own UTF-8 length class. */
+                     * For n >= 2 the width is unchanged either way: the case
+                     * tables hold only pairs of equal UTF-8 length.  Two
+                     * Latin-1 letters uppercase out of the byte range
+                     * (U+00FF, U+00B5); a single-byte letter keeps its own
+                     * byte for them. */
+                    if (n == 1 && mapped >= 0x100) mapped = cp;
                     utf8_encode_width(pw + ai, mapped, n);
                     ai += n;
                     mi++;
@@ -474,7 +316,8 @@ int pcfg_sample_generate(const char *gramdir, GenCtx *ctx,
 
             } else if (tchar == ST_DIGIT || tchar == ST_OTHER ||
                        tchar == ST_YEAR  || tchar == ST_CONTEXT ||
-                       tchar == ST_DATE) {
+                       tchar == ST_DATE  || tchar == ST_REPEAT ||
+                       tchar == ST_KEYBOARD) {
                 GrammarEntryList *gel = get_gel_by_type(ctx->grammar, type);
                 const char *val = gel ? sample_terminal(gel, inv_temp) : NULL;
                 if (!val) { ok = 0; break; }

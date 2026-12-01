@@ -47,6 +47,80 @@ static int copy_file(const char *src, const char *dst) {
     return rc;
 }
 
+/* ---- file_totals.txt ----
+ * Terminal files carry a decimal probability, the one form pcfg_cracker,
+ * pcfg-go and hashcat -a 4 all read: hashcat parses the field with strtod, so
+ * the old "256/2954" read as 256, and pcfg-go splits at the first tab and
+ * drops any line whose remainder is not a float, so a third column is not an
+ * option either.  Merge and diagnose need the integer counts back, so each
+ * file's total is kept in one sidecar at the grammar root, which the other
+ * readers never open:  "Alpha/6.txt<TAB>2954".  A %.17g probability times
+ * that total rounds to the exact count.  Grammars written before this carry
+ * "count/total" in the file itself and are still read. */
+static FILE  *Totals_fp;
+static size_t Totals_rootlen;
+
+static void totals_open(const char *root) {
+    char path[PCFG_MAXPATH];
+    snprintf(path, sizeof(path), "%s/file_totals.txt", root);
+    Totals_fp = fopen(path, "w");
+    if (!Totals_fp)
+        fprintf(stderr, "pcfg: cannot create \"%s\": %s\n", path, strerror(errno));
+    Totals_rootlen = strlen(root);
+}
+
+static void totals_close(void) {
+    if (Totals_fp) fclose(Totals_fp);
+    Totals_fp = NULL;
+}
+
+static Pvoid_t Totals_loaded;   /* JudySL: root dir -> 1 once read */
+static Pvoid_t Totals_map;      /* JudySL: full file path -> total */
+
+int64_t pcfg_file_total(const char *path) {
+    /* Terminal files sit one level below the root: root/Sub/file.txt */
+    char root[PCFG_MAXPATH];
+    snprintf(root, sizeof(root), "%s", path);
+    for (int up = 0; up < 2; up++) {
+        char *sl = strrchr(root, '/');
+        if (!sl) return 0;
+        *sl = '\0';
+    }
+    Word_t *pv;
+    JSLI(pv, Totals_loaded, (uint8_t *)root);
+    if (*pv == 0) {
+        *pv = 1;
+        char tp[PCFG_MAXPATH], line[PCFG_MAXPATH], full[PCFG_MAXPATH * 2];
+        snprintf(tp, sizeof(tp), "%s/file_totals.txt", root);
+        FILE *fp = fopen(tp, "r");
+        if (fp) {
+            while (fgets(line, sizeof(line), fp)) {
+                char *tab = strchr(line, '\t');
+                if (!tab) continue;
+                *tab = '\0';
+                snprintf(full, sizeof(full), "%s/%s", root, line);
+                Word_t *tv;
+                JSLI(tv, Totals_map, (uint8_t *)full);
+                *tv = (Word_t)strtoll(tab + 1, NULL, 10);
+            }
+            fclose(fp);
+        }
+    }
+    JSLG(pv, Totals_map, (const uint8_t *)path);
+    return pv ? (int64_t)*pv : 0;
+}
+
+/* Count for one line's probability field: exact from "count/total", or
+ * from a decimal and the file's recorded total.  0 when the file has no
+ * recorded total (a pcfg-go or pcfg_cracker grammar). */
+int64_t pcfg_prob_count(const char *path, const char *probstr) {
+    if (strchr(probstr, '/'))
+        return strtoll(probstr, NULL, 10);
+    int64_t total = pcfg_file_total(path);
+    if (total <= 0) return 0;
+    return llround(strtod(probstr, NULL) * (double)total);
+}
+
 /* ---- Sorting helper for counter entries ---- */
 typedef struct {
     char *key;
@@ -121,7 +195,7 @@ static int write_prob_file(const char *path, CountEntry *entries, int count, int
     char pbuf[64];
     for (int i = 0; i < count; i++) {
         int klen = strlen(entries[i].key);
-        format_prob_ratio(entries[i].count, total, pbuf, sizeof(pbuf));
+        format_prob((double)entries[i].count / (double)total, pbuf, sizeof(pbuf));
         int plen = strlen(pbuf);
         int need = klen + 1 + plen + 1;
 
@@ -142,6 +216,8 @@ static int write_prob_file(const char *path, CountEntry *entries, int count, int
 
     close(fd);
     free(wbuf);
+    if (Totals_fp && strlen(path) > Totals_rootlen)
+        fprintf(Totals_fp, "%s\t%" PRId64 "\n", path + Totals_rootlen + 1, total);
     return 0;
 }
 
@@ -664,6 +740,7 @@ int pcfg_save(const char *outdir, TrainCtx *ctx) {
 
     /* inject unobserved corpus vocabulary before anything is written */
     apply_smoothing(ctx);
+    totals_open(outdir);
 
     /* Grammar (base structures — no admission filter) */
     snprintf(subdir, sizeof(subdir), "%s/Grammar", outdir);
@@ -790,6 +867,7 @@ int pcfg_save(const char *outdir, TrainCtx *ctx) {
     sl.semfiles = semfiles;
     sl.nsemfiles = nsemfiles;
     write_config(outdir, ctx, &sl);
+    totals_close();
 
     return 0;
 }
@@ -1044,6 +1122,28 @@ int pcfg_load(const char *ruledir, GenCtx *ctx) {
         closedir(sdp);
     }
 
+    /* OMEN: "M" takes its levels from Omen/pcfg_omen_prob.txt, as in
+     * pcfg_cracker; each M node expands to every guess at its level. */
+    int has_m = 0;
+    for (int i = 0; i < ctx->nbases; i++)
+        if (ctx->bases[i].nreplace == 1 && ctx->bases[i].replacements[0][0] == 'M')
+            has_m = 1;
+    if (has_m && !ctx->skip_brute) {
+        snprintf(path, sizeof(path), "%s/Omen/pcfg_omen_prob.txt", ruledir);
+        GrammarEntryList *gel = load_tsv_file(path, &arena);
+        if (gel)
+            ctx->omen = omen_model_load(ruledir);
+        if (gel && ctx->omen) {
+            Word_t *pv;
+            JSLI(pv, ctx->grammar, (uint8_t *)"M");
+            *pv = (Word_t)gel;
+        } else {
+            fprintf(stderr, "pcfg: grammar has an OMEN share but no usable "
+                    "Omen/pcfg_omen_prob.txt; it was trained by pcfg 1.21 or "
+                    "earlier.  Retrain to generate OMEN guesses.\n");
+        }
+    }
+
     return 0;
 }
 
@@ -1065,13 +1165,12 @@ static void load_tsv_to_counter(const char *path, Counter *c) {
         if (!tab) continue;
         *tab = '\0';
         char *probstr = tab + 1;
-        int64_t count;
-        char *slash = strchr(probstr, '/');
-        if (slash) {
-            count = strtoll(probstr, NULL, 10);
-        } else {
-            /* Float format: approximate count as 1 */
-            count = 1;
+        /* No recorded total (a pcfg-go or pcfg_cracker grammar): keep the
+         * ratios within the file, as diagnose does. */
+        int64_t count = pcfg_prob_count(path, probstr);
+        if (count <= 0) {
+            count = llround(strtod(probstr, NULL) * 1000000.0);
+            if (count < 1) count = 1;
         }
         Word_t *pv;
         JSLI(pv, *c, (uint8_t *)line);
@@ -1149,8 +1248,10 @@ int pcfg_merge(const char *dir1, const char *dir2, const char *outdir) {
     };
 
     ensure_dir(outdir);
+    totals_open(outdir);
     for (int i = 0; dirs[i]; i++)
         merge_dir(dir1, dir2, outdir, dirs[i], 0);
+    totals_close();
 
     /* Copy Omen from dir1 if it exists.  The n-gram tables are not
      * mergeable, so the first grammar's OMEN data is carried across
