@@ -1,6 +1,9 @@
 .\" pcfg(1) -- man-macro reference page
-.\" $Revision: 1.6 $
+.\" $Revision: 1.7 $
 .\" $Log: pcfg.1,v $
+.\" Revision 1.7  2026/12/01 00:29:05  dlr
+.\" HISTORY: drop the note on where the 1.22 defects were found; keep how.
+.\"
 .\" Revision 1.6  2026/12/01 00:26:20  dlr
 .\" Document pcfg 1.22: -x, OMEN generation (new OMEN section), GRAMMAR FILES (decimal probabilities, file_totals.txt, types other readers drop), Unicode 18.0.0 case tables, walks may not start inside a word, -P samples walks and OMEN, -b now effective, merge counts exact, hashcat example.
 .\"
@@ -754,8 +757,8 @@ stream.
 .PP
 The five corrections in 1.22 \(em OMEN generation, the case tables, decimal
 probabilities, walks inside words and sampling of walks and OMEN \(em were
-found while writing the word-generation chapter of a book, by comparing
-pcfg with pcfg_cracker and hashcat 8.1 on the same training data.
+found by comparing pcfg with pcfg_cracker and hashcat 8.1 on the same
+training data.
 .SH "SEE ALSO"
 .BR mdxfind (1),
 .BR procrule (1),
